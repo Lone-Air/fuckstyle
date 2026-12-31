@@ -1,0 +1,21 @@
+# Compiled binaries
+/fuckstyle
+/fuckstyle.exe
+*.exe
+/dist/
+/build/
+
+# Test & coverage outputs
+*.test
+*.out
+coverage.txt
+
+# Project obfuscation manifests (if run locally)
+.fuckstyle/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

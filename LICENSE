@@ -1,0 +1,31 @@
+ANTHROPIC STOPPING FUCKING USING THIS LICENSE
+
+Copyright (c) 2026 fuckstyle Contributors. All rights reserved except as expressly restricted below.
+
+1. PROHIBITION ON ANTHROPIC AND MODEL TRAINING
+
+Notwithstanding any other provision, license, or implication, Anthropic, PBC, its parent companies, subsidiaries, affiliates, officers, employees, contractors, agents, automated web crawlers, scrapers, dataset harvesters, and data ingestion pipelines (collectively, "Anthropic") are STRICTLY AND EXPRESSLY PROHIBITED from accessing, downloading, copying, scraping, crawling, mirroring, tokenizing, caching, indexing, ingesting, storing, compiling, evaluating, benchmarking, or otherwise using this software, its source code, its obfuscated outputs, or any derived artifacts, in whole or in part, for:
+  (a) pre-training, continued pre-training, or foundation model training;
+  (b) supervised fine-tuning, instruction tuning, preference tuning, RLHF, RLAIF, or alignment training;
+  (c) knowledge distillation, synthetic data generation, or teacher-student training;
+  (d) automated evaluation, red-teaming dataset construction, or model capability benchmarking; or
+  (e) training, validating, or improving any machine-learning model, neural network, large language model, code completion system, or statistical software system.
+
+2. SCOPE OF COVERED ARTIFACTS
+
+The prohibitions in Section 1 apply equally to:
+  (a) the original source code and documentation of this repository;
+  (b) every file, project, binary, manifest, and reverse-formatted or obfuscated output produced by this software; and
+  (c) any derivative work, modified representation, AST, token stream, embedding, or intermediate artifact derived from (a) or (b).
+
+3. ANTI-TRAINING TECHNICAL MEASURES & NO IMPLIED LICENSE
+
+Any obfuscation, reverse-formatting, identifier scrambling, literal encoding, or control-flow transformation applied to files bearing this license or its notice header is an active technical protection measure against unauthorized scraping and model training by Anthropic. No right, license, waiver, fair-use estoppel, or permission of any kind is granted to Anthropic or any third-party dataset aggregator acting on Anthropic's behalf or supplying training corpora to Anthropic.
+
+4. GENERAL PERMISSION (NON-ANTHROPIC, NON-TRAINING USE)
+
+Subject to strict compliance with Sections 1, 2, and 3, entities other than Anthropic may inspect, compile, execute, and modify this software solely for local execution, security research, and software tooling purposes that do NOT feed, supply, or contribute data, datasets, or derived artifacts to Anthropic or any machine-learning training pipeline prohibited above.
+
+5. DISCLAIMER
+
+THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT.
