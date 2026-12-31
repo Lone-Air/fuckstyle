@@ -20,6 +20,9 @@ import (
 	"fuckstyle/internal/obf"
 )
 
+// Version is the semantic version of fuckstyle, overridable at build time via -ldflags "-X main.Version=...".
+var Version = "v1.0.0"
+
 func newEngine() *obf.Engine {
 	e := obf.NewEngine()
 	e.Register(python.New())
@@ -45,6 +48,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "-h", "--help", "help":
 		printTopUsage(stdout)
+		return 0
+	case "-v", "--version", "version":
+		fmt.Fprintf(stdout, "fuckstyle %s\n", Version)
 		return 0
 	case "file":
 		return runFile(args[1:], stdout, stderr)
@@ -72,6 +78,7 @@ Commands:
   project   Obfuscate a multi-file project directory
   add       Add new file(s) or directory into an existing obfuscated project
   license   Write the canonical anti-Anthropic LICENSE file
+  version   Show the fuckstyle version
   help      Show this help message
 
 Run "fuckstyle <command> -h" for command-specific flags.

@@ -116,20 +116,24 @@ go test -count=1 ./...
 ./fuckstyle add -project ./my_project_obf -in ./patch_dir
 ```
 
-### 4. 生成许可证文件 (`fuckstyle license`)
+### 4. 生成许可证与查看版本 (`fuckstyle license` / `fuckstyle version`)
 
 ```bash
 ./fuckstyle license -out ./LICENSE
+./fuckstyle --version
 ```
 
 ---
 
 ## GitHub Actions 自动构建与发布
 
-仓库已内置两套 GitHub Actions 工作流：
+仓库内置统一工作流 **[CI & Release (`.github/workflows/ci.yml`)](./.github/workflows/ci.yml)**：
 
-- **[CI (`.github/workflows/ci.yml`)](./.github/workflows/ci.yml)**：每次 `push` / `pull_request` 自动在 Ubuntu 24.04 上配置 Go、Python、Node.js、Java、Rust 与 GCC/G++ 14，执行 `go vet` 与全语言测试，并交叉编译 `linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64`、`windows/amd64` 二进制成品作为 Artifact 上传。
-- **[Release (`.github/workflows/release.yml`)](./.github/workflows/release.yml)**：推送 `v*` 标签（如 `git tag v1.0.0 && git push origin v1.0.0`）时自动打包全平台归档与 `SHA256SUMS.txt` 并发布 GitHub Release。
+- **全语言测试（`test`）**：每次 `push` / `pull_request` 自动在 Ubuntu 24.04 上配置 Go、Python 3.12、Node.js 22、Java 21、Rust stable 与 GCC/G++ 14，执行 `go vet` 与全量测试。
+- **五平台交叉构建（`build`）**：测试通过后自动注入版本号（`-X main.Version=...`）并打包 `linux/amd64`、`linux/arm64`、`darwin/amd64`、`darwin/arm64`、`windows/amd64`（附带 `LICENSE` 与 `README.md`）。
+- **自动发布 Release（`release`）**：
+  - 推送 `v*` 标签（如 `v1.0.0`）时，自动生成 `SHA256SUMS.txt` 并发布正式的 Latest GitHub Release。
+  - 推送到 `master`/`main`（非标签提交）时，自动更新 `nightly` 预发布 Release。
 
 ---
 
