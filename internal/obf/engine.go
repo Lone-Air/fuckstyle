@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io/fs"
@@ -126,17 +127,25 @@ func GenerateSeed() (string, error) {
 type FileOptions struct {
 	InputPath         string
 	OutputPath        string
-	Lang              Language // "" or "auto" auto-detects from InputPath
-	Standard          string   // Optional language standard/edition (e.g. c89, c11, c++20, 2021)
-	Seed              string   // "" generates a random 128-bit seed
+	Lang              Language          // "" or "auto" auto-detects from InputPath
+	Standard          string            // Optional language standard/edition (e.g. c89, c11, c++20, 2021)
+	Seed              string            // "" generates a random 128-bit seed
 	IncludeLicense    bool
 	OpaqueControlFlow bool
 	EncodeLiterals    bool
 	Aggressive        bool
-	EmitLicensePath   string // Optional path to also write canonical LICENSE
+	EmitLicensePath   string            // Optional path to also write canonical LICENSE
+	LicensePolicy     LicensePolicy     // How to handle existing LICENSE at EmitLicensePath (default: ask)
+	LicensePrompt     LicensePromptFunc // Interactive prompt callback when LicensePolicy == ask
+	MapPath           string            // Optional standalone mapping output path (default: <out>.fsmap.<fmt>[.fsenc])
+	MapFormat         MapFormat         // Mapping format: "json" (default) or "bin"
+	NoMap             bool              // If true, do not write a standalone mapping file
+	EncryptMap        bool              // Encrypt mapping file using HKDF-SHA3-512 + AES-256-GCM
+	KeyPath           string            // Optional key file path (default: ~/.fscfg/master.key; implies EncryptMap)
 }
 
-// DefaultFileOptions returns FileOptions with license headers, control-flow, literal encoding, and aggressive mode enabled.
+// DefaultFileOptions returns FileOptions with license headers, control-flow, literal encoding,
+// aggressive mode, and standalone mapping output enabled.
 func DefaultFileOptions(inPath, outPath string) FileOptions {
 	return FileOptions{
 		InputPath:         inPath,
@@ -146,6 +155,8 @@ func DefaultFileOptions(inPath, outPath string) FileOptions {
 		OpaqueControlFlow: true,
 		EncodeLiterals:    true,
 		Aggressive:        true,
+		LicensePolicy:     LicensePolicyAsk,
+		MapFormat:         MapFormatJSON,
 	}
 }
 
@@ -221,13 +232,98 @@ func (e *Engine) TransformFile(opts FileOptions) error {
 		return fmt.Errorf("transform %s: %w", opts.InputPath, err)
 	}
 
+	// Prepare mapping file before committing anything to disk (ensures missing key fails atomically)
+	var mapPath string
+	var mapManifest *Manifest
+	var mapWriteOpts MapWriteOptions
+	if !opts.NoMap {
+		mapFmt, fErr := ParseMapFormat(string(opts.MapFormat))
+		if fErr != nil {
+			return fErr
+		}
+		if mapFmt == "" || mapFmt == MapFormatAuto {
+			mapFmt = MapFormatJSON
+		}
+		wantEncrypt := opts.EncryptMap || opts.KeyPath != ""
+		mapPath = opts.MapPath
+		if mapPath == "" {
+			mapPath = DefaultFileMapPath(opts.OutputPath, mapFmt, wantEncrypt)
+		}
+		if wantEncrypt {
+			if _, kErr := LoadKeyFile(opts.KeyPath); kErr != nil {
+				return fmt.Errorf("validate encryption key: %w", kErr)
+			}
+		}
+		origZ, zErr := CompressSource(src)
+		if zErr != nil {
+			return fmt.Errorf("compress source for mapping: %w", zErr)
+		}
+		mapManifest = NewManifest(seed, opts.IncludeLicense)
+		mapManifest.Mode = "file"
+		outRel := NormalizeRelPath(filepath.Base(opts.OutputPath))
+		mapManifest.Files[outRel] = FileRecord{
+			RelPath:      outRel,
+			Language:     lang,
+			SourceHash:   SHA256Hex(src),
+			OutputHash:   SHA256Hex(out),
+			AddedAt:      time.Now().UTC().Format(time.RFC3339),
+			OriginalZlib: origZ,
+		}
+		UpdateManifestFromContext(mapManifest, ctx)
+		mapWriteOpts = MapWriteOptions{
+			Format:  mapFmt,
+			Encrypt: wantEncrypt,
+			KeyPath: opts.KeyPath,
+		}
+	}
+
+	// Resolve EmitLicensePath conflict BEFORE writing output file (checks exact path AND sibling license.* names)
+	var emitLicBytes []byte
+	var emitLicTarget string
+	var writeEmitLic bool
+	if opts.EmitLicensePath != "" {
+		existingPath := license.FindExistingInDir(filepath.Dir(opts.EmitLicensePath), filepath.Base(opts.EmitLicensePath))
+		if existingPath != "" {
+			existingLic, readErr := os.ReadFile(existingPath)
+			if readErr != nil {
+				return fmt.Errorf("read existing license %s: %w", existingPath, readErr)
+			}
+			action, pErr := ResolveLicenseConflict(existingPath, opts.LicensePolicy, opts.LicensePrompt)
+			if pErr != nil {
+				return pErr
+			}
+			switch action {
+			case LicensePolicyOverwrite:
+				emitLicTarget = existingPath
+				emitLicBytes = []byte(license.Text)
+				writeEmitLic = true
+			case LicensePolicyAppend:
+				emitLicTarget = existingPath
+				emitLicBytes = license.AppendToContent(existingLic)
+				writeEmitLic = true
+			case LicensePolicyKeep:
+				writeEmitLic = false
+			}
+		} else {
+			emitLicTarget = opts.EmitLicensePath
+			emitLicBytes = []byte(license.Text)
+			writeEmitLic = true
+		}
+	}
+
 	if err := writeFileAtomic(opts.OutputPath, out, info.Mode().Perm()); err != nil {
 		return fmt.Errorf("write output %s: %w", opts.OutputPath, err)
 	}
 
-	if opts.EmitLicensePath != "" {
-		if err := license.WriteFile(opts.EmitLicensePath); err != nil {
-			return fmt.Errorf("emit license %s: %w", opts.EmitLicensePath, err)
+	if !opts.NoMap && mapManifest != nil {
+		if err := SaveManifestFile(mapPath, mapManifest, mapWriteOpts); err != nil {
+			return fmt.Errorf("write mapping file %s: %w", mapPath, err)
+		}
+	}
+
+	if writeEmitLic {
+		if err := license.WriteContent(emitLicTarget, emitLicBytes); err != nil {
+			return fmt.Errorf("emit license %s: %w", emitLicTarget, err)
 		}
 	}
 	return nil
@@ -242,9 +338,15 @@ type ProjectOptions struct {
 	Excludes          []string
 	IncludeLicense    bool
 	WriteLicenseFile  bool
+	LicensePolicy     LicensePolicy     // How to handle existing LICENSE in InputDir (default: ask)
+	LicensePrompt     LicensePromptFunc // Interactive prompt callback when LicensePolicy == ask
 	OpaqueControlFlow bool
 	EncodeLiterals    bool
 	Aggressive        bool
+	MapPath           string    // Optional custom mapping output path (default: <out>/.fuckstyle/manifest.<fmt>[.fsenc])
+	MapFormat         MapFormat // Mapping format: "json" (default) or "bin"
+	EncryptMap        bool      // Encrypt mapping file using HKDF-SHA3-512 + AES-256-GCM
+	KeyPath           string    // Optional key file path (default: ~/.fscfg/master.key; implies EncryptMap)
 }
 
 // DefaultProjectOptions returns ProjectOptions with all obfuscation and license protections enabled.
@@ -254,9 +356,11 @@ func DefaultProjectOptions(inDir, outDir string) ProjectOptions {
 		OutputDir:         outDir,
 		IncludeLicense:    true,
 		WriteLicenseFile:  true,
+		LicensePolicy:     LicensePolicyAsk,
 		OpaqueControlFlow: true,
 		EncodeLiterals:    true,
 		Aggressive:        true,
+		MapFormat:         MapFormatJSON,
 	}
 }
 
@@ -298,7 +402,53 @@ func (e *Engine) TransformProject(opts ProjectOptions) (*Manifest, error) {
 		return nil, err
 	}
 
+	mapFmt, err := ParseMapFormat(string(opts.MapFormat))
+	if err != nil {
+		return nil, err
+	}
+	if mapFmt == "" || mapFmt == MapFormatAuto {
+		mapFmt = MapFormatJSON
+	}
+	wantEncrypt := opts.EncryptMap || opts.KeyPath != ""
+	if wantEncrypt {
+		if _, kErr := LoadKeyFile(opts.KeyPath); kErr != nil {
+			return nil, fmt.Errorf("validate encryption key: %w", kErr)
+		}
+	}
+
+	// Detect existing root-level LICENSE file(s) in InputDir (LICENSE, license.txt, LICENSE.md, COPYING, etc.)
+	var origLicenses []discoveredFile
+	for _, af := range assetFiles {
+		if license.IsLicenseFileName(af.relPath) {
+			origLicenses = append(origLicenses, af)
+		}
+	}
+	var primaryOrigLic *discoveredFile
+	for idx := range origLicenses {
+		if primaryOrigLic == nil || origLicenses[idx].relPath == "LICENSE" {
+			primaryOrigLic = &origLicenses[idx]
+		}
+	}
+	origLicSet := make(map[string]bool, len(origLicenses))
+	for _, lf := range origLicenses {
+		origLicSet[lf.relPath] = true
+	}
+
+	resolvedLicenseAction := LicensePolicyOverwrite
+	licenseEnforced := opts.WriteLicenseFile
+	if opts.WriteLicenseFile && primaryOrigLic != nil {
+		action, pErr := ResolveLicenseConflict(primaryOrigLic.absPath, opts.LicensePolicy, opts.LicensePrompt)
+		if pErr != nil {
+			return nil, pErr
+		}
+		resolvedLicenseAction = action
+		if action == LicensePolicyKeep {
+			licenseEnforced = false
+		}
+	}
+
 	ctx := NewSymbolContext(seed)
+	ctx.Metadata["license_action"] = string(resolvedLicenseAction)
 	for lang, std := range stdMap {
 		ctx.Metadata["std:"+string(lang)] = std
 	}
@@ -316,6 +466,13 @@ func (e *Engine) TransformProject(opts ProjectOptions) (*Manifest, error) {
 			if mod := ParseGoModule(af.raw); mod != "" {
 				ctx.Metadata["go_module"] = mod
 			}
+		}
+	}
+	if primaryOrigLic != nil {
+		ctx.Metadata["orig_had_license"] = "true"
+		ctx.Metadata["orig_license_rel"] = primaryOrigLic.relPath
+		if zLic, zErr := CompressSource(primaryOrigLic.raw); zErr == nil {
+			ctx.Metadata["orig_license_zlib_b64"] = base64.StdEncoding.EncodeToString(zLic)
 		}
 	}
 
@@ -361,8 +518,15 @@ func (e *Engine) TransformProject(opts ProjectOptions) (*Manifest, error) {
 	}
 
 	for _, af := range assetFiles {
-		if opts.WriteLicenseFile && af.relPath == "LICENSE" {
-			continue
+		if opts.WriteLicenseFile && origLicSet[af.relPath] {
+			if resolvedLicenseAction == LicensePolicyOverwrite {
+				// Overwrite replaces existing license file(s) with canonical LICENSE
+				continue
+			}
+			if resolvedLicenseAction == LicensePolicyAppend && primaryOrigLic != nil && af.relPath == primaryOrigLic.relPath {
+				// Will be written with appended anti-Anthropic terms below
+				continue
+			}
 		}
 		dst := filepath.Join(absOut, filepath.FromSlash(af.relPath))
 		if err := writeFileAtomic(dst, af.raw, af.mode); err != nil {
@@ -371,30 +535,57 @@ func (e *Engine) TransformProject(opts ProjectOptions) (*Manifest, error) {
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
-	manifest := NewManifest(seed, opts.WriteLicenseFile)
+	manifest := NewManifest(seed, licenseEnforced)
+	manifest.Mode = "project"
 	for _, cf := range codeFiles {
 		out := stagedOutputs[cf.relPath]
+		origZ, zErr := CompressSource(cf.raw)
+		if zErr != nil {
+			return nil, fmt.Errorf("compress source %s for mapping: %w", cf.relPath, zErr)
+		}
 		dst := filepath.Join(absOut, filepath.FromSlash(cf.relPath))
 		if err := writeFileAtomic(dst, out, cf.mode); err != nil {
 			return nil, fmt.Errorf("write obfuscated file %s: %w", cf.relPath, err)
 		}
 		manifest.Files[cf.relPath] = FileRecord{
-			RelPath:    cf.relPath,
-			Language:   cf.lang,
-			SourceHash: SHA256Hex(cf.raw),
-			OutputHash: SHA256Hex(out),
-			AddedAt:    now,
+			RelPath:      cf.relPath,
+			Language:     cf.lang,
+			SourceHash:   SHA256Hex(cf.raw),
+			OutputHash:   SHA256Hex(out),
+			AddedAt:      now,
+			OriginalZlib: origZ,
 		}
 	}
 
 	if opts.WriteLicenseFile {
-		if err := license.WriteFile(filepath.Join(absOut, "LICENSE")); err != nil {
-			return nil, fmt.Errorf("write project LICENSE: %w", err)
+		switch resolvedLicenseAction {
+		case LicensePolicyOverwrite:
+			licDst := filepath.Join(absOut, "LICENSE")
+			if err := license.WriteFile(licDst); err != nil {
+				return nil, fmt.Errorf("write project LICENSE: %w", err)
+			}
+		case LicensePolicyAppend:
+			if primaryOrigLic != nil {
+				licDst := filepath.Join(absOut, filepath.FromSlash(primaryOrigLic.relPath))
+				if err := license.WriteContent(licDst, license.AppendToContent(primaryOrigLic.raw)); err != nil {
+					return nil, fmt.Errorf("append project %s: %w", primaryOrigLic.relPath, err)
+				}
+			}
+		case LicensePolicyKeep:
+			// Original license file(s) already copied verbatim above
 		}
 	}
 
 	UpdateManifestFromContext(manifest, ctx)
-	if err := SaveManifest(absOut, manifest); err != nil {
+	mapTarget := opts.MapPath
+	if mapTarget == "" {
+		mapTarget = DefaultProjectMapPath(absOut, mapFmt, wantEncrypt)
+	}
+	if err := SaveManifestFile(mapTarget, manifest, MapWriteOptions{
+		Format:  mapFmt,
+		Encrypt: wantEncrypt,
+		KeyPath: opts.KeyPath,
+	}); err != nil {
 		return nil, err
 	}
 	return manifest, nil
@@ -412,6 +603,10 @@ type AddOptions struct {
 	OpaqueControlFlow bool
 	EncodeLiterals    bool
 	Aggressive        bool
+	MapPath           string    // Optional custom mapping file path (auto-discovers .fuckstyle/manifest.{json,fsbin})
+	MapFormat         MapFormat // Optional format override ("auto" preserves existing manifest format)
+	EncryptMap        bool      // Encrypt mapping file (auto-preserved if existing manifest was encrypted)
+	KeyPath           string    // Optional key file path (default: ~/.fscfg/master.key)
 }
 
 // DefaultAddOptions returns AddOptions with license headers, control-flow, literal encoding, and aggressive mode enabled.
@@ -424,6 +619,7 @@ func DefaultAddOptions(projectDir, inputPath string) AddOptions {
 		OpaqueControlFlow: true,
 		EncodeLiterals:    true,
 		Aggressive:        true,
+		MapFormat:         MapFormatAuto,
 	}
 }
 
@@ -441,10 +637,26 @@ func (e *Engine) AddToProject(opts AddOptions) (*Manifest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve project dir: %w", err)
 	}
-	manifest, err := LoadManifest(absProj)
+	mapPath, err := ResolveProjectMapPath(absProj, opts.MapPath)
 	if err != nil {
 		return nil, err
 	}
+	manifest, existingFmt, wasEncrypted, err := LoadManifestFile(mapPath, opts.KeyPath)
+	if err != nil {
+		return nil, err
+	}
+
+	saveFmt, err := ParseMapFormat(string(opts.MapFormat))
+	if err != nil {
+		return nil, err
+	}
+	if saveFmt == "" || saveFmt == MapFormatAuto {
+		saveFmt = existingFmt
+		if saveFmt == "" {
+			saveFmt = MapFormatJSON
+		}
+	}
+	wantEncrypt := wasEncrypted || opts.EncryptMap || opts.KeyPath != ""
 
 	relPrefix, err := validateRelParam(opts.RelPath)
 	if err != nil {
@@ -587,30 +799,72 @@ func (e *Engine) AddToProject(opts AddOptions) (*Manifest, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, cf := range newCodeFiles {
 		out := stagedOutputs[cf.relPath]
+		origZ, zErr := CompressSource(cf.raw)
+		if zErr != nil {
+			return nil, fmt.Errorf("compress source %s for mapping: %w", cf.relPath, zErr)
+		}
 		dst := filepath.Join(absProj, filepath.FromSlash(cf.relPath))
 		if err := writeFileAtomic(dst, out, cf.mode); err != nil {
 			return nil, fmt.Errorf("write obfuscated file %s: %w", cf.relPath, err)
 		}
 		manifest.Files[cf.relPath] = FileRecord{
-			RelPath:    cf.relPath,
-			Language:   cf.lang,
-			SourceHash: SHA256Hex(cf.raw),
-			OutputHash: SHA256Hex(out),
-			AddedAt:    now,
+			RelPath:      cf.relPath,
+			Language:     cf.lang,
+			SourceHash:   SHA256Hex(cf.raw),
+			OutputHash:   SHA256Hex(out),
+			AddedAt:      now,
+			OriginalZlib: origZ,
 		}
 	}
 
-	if manifest.LicenseEnforced {
+	if manifest.LicenseEnforced && ctx.Metadata["license_action"] != string(LicensePolicyKeep) && ctx.Metadata["license_action"] != string(LicensePolicyAppend) {
 		if err := license.WriteFile(filepath.Join(absProj, "LICENSE")); err != nil {
 			return nil, fmt.Errorf("ensure project LICENSE: %w", err)
 		}
 	}
 
 	UpdateManifestFromContext(manifest, ctx)
-	if err := SaveManifest(absProj, manifest); err != nil {
+	saveMapPath := mapPath
+	if opts.MapPath == "" {
+		// Use canonical suffix matching the resulting format + encryption state
+		saveMapPath = DefaultProjectMapPath(absProj, saveFmt, wantEncrypt)
+	}
+	if err := SaveManifestFile(saveMapPath, manifest, MapWriteOptions{
+		Format:  saveFmt,
+		Encrypt: wantEncrypt,
+		KeyPath: opts.KeyPath,
+	}); err != nil {
 		return nil, err
 	}
+	if saveMapPath != mapPath {
+		_ = os.Remove(mapPath)
+	}
 	return manifest, nil
+}
+
+// ResolveLicenseConflict resolves what to do when a LICENSE file already exists.
+func ResolveLicenseConflict(existingPath string, policy LicensePolicy, prompt LicensePromptFunc) (LicensePolicy, error) {
+	if policy == "" {
+		policy = LicensePolicyAsk
+	}
+	switch policy {
+	case LicensePolicyOverwrite, LicensePolicyKeep, LicensePolicyAppend:
+		return policy, nil
+	case LicensePolicyAsk:
+		if prompt == nil {
+			return "", fmt.Errorf("existing LICENSE detected at %s; specify -license-policy overwrite|keep|append (or -no-license-file)", existingPath)
+		}
+		choice, err := prompt(existingPath)
+		if err != nil {
+			return "", err
+		}
+		if choice != LicensePolicyOverwrite && choice != LicensePolicyKeep && choice != LicensePolicyAppend {
+			return "", fmt.Errorf("invalid license conflict resolution %q", choice)
+		}
+		return choice, nil
+	default:
+		return "", fmt.Errorf("unsupported license policy %q", policy)
+	}
 }
 
 func (e *Engine) resolveLanguage(filePath string, explicit Language) (Language, error) {

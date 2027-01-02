@@ -163,6 +163,10 @@ func (e *jsEmitter) emitOpaqueDeadBlock() {
 	k2 := k1 ^ uint32((e.nextBlockSeed("dead_diff")%0x7fe)+1)
 	decoy1 := obf.FreshDecoyIdent(e.ctx, "js:"+e.res.relPath, "decoy")
 	decoy2 := obf.FreshDecoyIdent(e.ctx, "js:"+e.res.relPath, "decoy")
+	if e.opts.Aggressive {
+		decoy1 = encodeJSIdentUnicode(decoy1)
+		decoy2 = encodeJSIdentUnicode(decoy2)
+	}
 	v1 := uint32(e.nextBlockSeed("dead_v1")&0x3fffffff) | 0x11
 	v2 := uint32(e.nextBlockSeed("dead_v2")&0x3fffffff) | 0x22
 	fmt.Fprintf(&e.buf, "if(((0x%x^0x%x)===0)){let %s=((0x%x^0x%x));const %s=%s^0x%x;}", k1, k2, decoy1, v1, v2, decoy2, decoy1, v1)
@@ -171,6 +175,9 @@ func (e *jsEmitter) emitOpaqueDeadBlock() {
 func (e *jsEmitter) emitOpaqueWrappedNode(n *JSNode) {
 	k1 := uint32(e.nextBlockSeed("true_k1")&0x3fffffff) | 0x1001
 	decoy := obf.FreshDecoyIdent(e.ctx, "js:"+e.res.relPath, "decoy")
+	if e.opts.Aggressive {
+		decoy = encodeJSIdentUnicode(decoy)
+	}
 	v1 := uint32(e.nextBlockSeed("true_v1")&0x3fffffff) | 0x33
 	v2 := uint32(e.nextBlockSeed("true_v2")&0x3fffffff) | 0x77
 	fmt.Fprintf(&e.buf, "if(((0x%x^0x%x)===0)){", k1, k1)

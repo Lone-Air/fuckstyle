@@ -50,6 +50,15 @@ var cppMacroableKeywords20 = makeWordSet(
 	"co_await", "co_return", "co_yield",
 )
 
+var cppMacroableStdlib = makeWordSet(
+	"main", "std", "cout", "cerr", "cin", "endl",
+	"string", "string_view", "vector", "map", "unordered_map", "set", "unordered_set",
+	"pair", "tuple", "optional", "unique_ptr", "shared_ptr", "make_unique", "make_shared",
+	"move", "forward", "make_pair", "to_string", "push_back", "emplace_back",
+	"size_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+	"int8_t", "int16_t", "int32_t", "int64_t", "NULL",
+)
+
 // Safe C++ punctuators/operators to macro-alias (never <, >, <<, >>, ::, (, ) to keep templates & macros 100% safe)
 var cppMacroablePuncts = makeWordSet(
 	"{", "}", ";", "==", "!=", "<=", ">=", "&&", "||", "->",
@@ -58,7 +67,7 @@ var cppMacroablePuncts = makeWordSet(
 
 func isMacroableCppToken(tok token, std string) bool {
 	if tok.kind == tokIdent {
-		if cppMacroableKeywords98[tok.raw] {
+		if cppMacroableKeywords98[tok.raw] || cppMacroableStdlib[tok.raw] {
 			return true
 		}
 		if !isCpp98Std(std) && cppMacroableKeywords11[tok.raw] {
@@ -143,35 +152,26 @@ func applyAggressiveCppMacros(
 	type macroPair struct {
 		raw string
 		m1  string
-		m2  string
 	}
 	pairs := make([]macroPair, 0, len(usedList))
 	aliasOf := make(map[string]string, len(usedList))
 	for _, rawTok := range usedList {
-		m1 := obf.NextIdent(ctx, "cpp:kw1:"+relPath, rawTok, false)
-		m2 := obf.NextIdent(ctx, "cpp:kw2:"+relPath, rawTok, false)
-		pairs = append(pairs, macroPair{raw: rawTok, m1: m1, m2: m2})
-		aliasOf[rawTok] = m2
+		m1 := obf.NextIdent(ctx, "cpp:kw:"+relPath, rawTok, false)
+		pairs = append(pairs, macroPair{raw: rawTok, m1: m1})
+		aliasOf[rawTok] = m1
 	}
 
 	type defEntry struct {
 		sortKey uint64
 		dir     token
 	}
-	defs := make([]defEntry, 0, len(pairs)*2)
+	defs := make([]defEntry, 0, len(pairs))
 	for _, p := range pairs {
-		h1 := sha256.Sum256([]byte(seed + ":cppdef1:" + relPath + ":" + p.raw))
-		h2 := sha256.Sum256([]byte(seed + ":cppdef2:" + relPath + ":" + p.raw))
-		defs = append(defs,
-			defEntry{
-				sortKey: binary.BigEndian.Uint64(h1[:8]),
-				dir:     token{kind: tokDirective, raw: "#define " + p.m1 + " " + p.raw, ppKind: "define"},
-			},
-			defEntry{
-				sortKey: binary.BigEndian.Uint64(h2[:8]),
-				dir:     token{kind: tokDirective, raw: "#define " + p.m2 + " " + p.m1, ppKind: "define"},
-			},
-		)
+		h1 := sha256.Sum256([]byte(seed + ":cppdef:" + relPath + ":" + p.raw))
+		defs = append(defs, defEntry{
+			sortKey: binary.BigEndian.Uint64(h1[:8]),
+			dir:     token{kind: tokDirective, raw: "#define " + p.m1 + " " + p.raw, ppKind: "define"},
+		})
 	}
 	slices.SortFunc(defs, func(a, b defEntry) int {
 		if a.sortKey < b.sortKey {
@@ -200,10 +200,7 @@ func applyAggressiveCppMacros(
 	}
 	if isHdr {
 		for _, p := range pairs {
-			out = append(out,
-				token{kind: tokDirective, raw: "#undef " + p.m2, ppKind: "undef"},
-				token{kind: tokDirective, raw: "#undef " + p.m1, ppKind: "undef"},
-			)
+			out = append(out, token{kind: tokDirective, raw: "#undef " + p.m1, ppKind: "undef"})
 		}
 	}
 	out = append(out, emitted[undefIdx:]...)

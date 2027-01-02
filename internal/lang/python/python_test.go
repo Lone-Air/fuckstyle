@@ -517,3 +517,97 @@ print(pkg.TOP, sub.MID, pkg.sub.mod.greet(prefix="yo", name="py"), d.calc(5), ru
 		}
 	})
 }
+
+func TestPythonNuclearSingleLineCompression(t *testing.T) {
+	src := `#!/usr/bin/env python3
+# top_secret_comment
+import json
+
+class Ledger:
+    def __init__(self, owner):
+        self.owner = owner
+        self.entries = []
+
+    def add(self, val):
+        if val > 0:
+            self.entries.append(val)
+        else:
+            self.entries.append(0)
+
+    def summary(self):
+        total = 0
+        for item in self.entries:
+            total += item
+        return {"owner": self.owner, "total": total}
+
+def run_app():
+    lg = Ledger("alice")
+    for x in [10, -2, 25, 7]:
+        lg.add(x)
+    print(json.dumps(lg.summary(), sort_keys=True))
+
+run_app()
+`
+	tr := python.New()
+	tmp := t.TempDir()
+	origPath := filepath.Join(tmp, "orig.py")
+	obfPath := filepath.Join(tmp, "obf.py")
+	_ = os.WriteFile(origPath, []byte(src), 0o755)
+
+	ctx1 := obf.NewSymbolContext("nuclear-py-seed")
+	_ = tr.CollectExports([]byte(src), "orig.py", ctx1)
+	opts := obf.DefaultTransformOptions(obf.LangPython, "orig.py", "nuclear-py-seed")
+	out1, err := tr.Transform([]byte(src), opts, ctx1)
+	if err != nil {
+		t.Fatalf("Transform: %v", err)
+	}
+
+	// Deterministic check
+	ctx2 := obf.NewSymbolContext("nuclear-py-seed")
+	_ = tr.CollectExports([]byte(src), "orig.py", ctx2)
+	out2, err := tr.Transform([]byte(src), opts, ctx2)
+	if err != nil {
+		t.Fatalf("Transform 2: %v", err)
+	}
+	if !bytes.Equal(out1, out2) {
+		t.Fatalf("nuclear Python output not deterministic for same seed")
+	}
+
+	outStr := string(out1)
+	lines := strings.Split(strings.TrimRight(outStr, "\n"), "\n")
+	// Expect exactly 3 lines: shebang + license header + 1 single compressed code line!
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 lines (shebang + license + 1 code line), got %d:\n%s", len(lines), outStr)
+	}
+	codeLine := lines[2]
+	for _, forbidden := range []string{
+		"top_secret_comment", "Ledger", "summary", "run_app", "alice",
+		"def ", "class ", "if ", "for ", "import ", "return ",
+		"__import__", "__dict__", "exec", "compile", "zlib", "decompress", "getattr", "globals", "builtins",
+	} {
+		if strings.Contains(codeLine, forbidden) {
+			t.Fatalf("nuclear Python code line leaked %q:\n%s", forbidden, codeLine)
+		}
+	}
+
+	_ = os.WriteFile(obfPath, out1, 0o755)
+	pyCompileCheck(t, obfPath)
+	origRes := runPython(t, tmp, "orig.py")
+	obfRes := runPython(t, tmp, "obf.py")
+	if origRes.exitCode != 0 || obfRes != origRes {
+		t.Fatalf("nuclear runtime mismatch:\norig=%+v\nobf=%+v", origRes, obfRes)
+	}
+
+	// Verify -no-aggressive disables single-line nuclear packing
+	nonAgg := opts
+	nonAgg.Aggressive = false
+	ctx3 := obf.NewSymbolContext("nuclear-py-seed")
+	_ = tr.CollectExports([]byte(src), "orig.py", ctx3)
+	outNonAgg, err := tr.Transform([]byte(src), nonAgg, ctx3)
+	if err != nil {
+		t.Fatalf("Transform non-aggressive: %v", err)
+	}
+	if len(strings.Split(strings.TrimRight(string(outNonAgg), "\n"), "\n")) <= 3 {
+		t.Fatalf("expected non-aggressive Python to keep multi-line source form")
+	}
+}

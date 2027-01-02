@@ -12,12 +12,21 @@
 
 - **7 大主流语言 + 多标准/版本支持**：覆盖 Python、JavaScript（CJS/ESM）、C（C89–C23）、C++（C++98–C++26）、Go、Java（8–25）、Rust（Edition 2015–2024）。
 - **激进反格式化与混淆（默认开启，可用 `-no-aggressive` 关闭）**：
-  - **C / C++**：按目标标准生成乱序**双层嵌套 `#define`** 别名，将 `if`/`else`/`for`/`while`/`return`/`struct`/`class`/`namespace`/`constexpr`/`nullptr` 等关键字与 `{`、`}`、`;`、`==`、`!=`、`->`、`+=` 等符号全部替换为混淆宏（头文件末尾自动 `#undef`）；`c89`/`c90` 严格兼容 `-pedantic`。
+  - **C / C++**：按目标标准生成乱序 `#define` 别名，将 `if`/`else`/`for`/`while`/`return`/`struct`/`class`/`namespace`/`constexpr`/`nullptr` 等关键字、`main`/`std`/`cout`/`vector`/`printf`/`uint64_t` 等标准库符号以及 `{`、`}`、`;`、`==`、`!=`、`->`、`+=` 等符号全部替换为混淆宏，整个代码主体压扁为单行（头文件末尾自动 `#undef`）；`c89`/`c90` 严格兼容 `-pedantic`。
   - **Java**：基于 JLS §3.3 词法预处理，将全部关键字、JDK API、乃至 `public class` 与 `main` 名称全部编码为 `\uXXXX` Unicode 转义，字符串八进制转义，整文件压扁单行。
-  - **Rust**：注入每文件 `macro_rules!` 混淆宏重写 `return`、XOR 整数与不透明死代码块，支持嵌套注释、生命周期与 `println!`/`format!` 捕获变量重命名。
-  - **JavaScript**：全标识符 `\uXXXX` 转义、成员访问重写为 `obj["\uXXXX..."]` 方括号形式、复合算术+XOR 整数与 ASI 安全单行压扁。
-  - **Python**：动态 `__import__("builtins")` + `getattr` 内置函数间接调用、八进制字符串编码、复合 XOR 整数、不透明分支、`;` 紧凑拼行与不规则空格缩进。
-  - **Go**：基于 `go/parser` + `go/types` 精准跨文件重命名，保留接口/嵌入结构体/struct tag/构建指令，支持原始反引号字符串转义与混合八进制/十六进制编码。
+  - **Rust**：注入每文件 `macro_rules!` 混淆宏重写 `return`、XOR 整数与不透明死代码块，支持嵌套注释、生命周期与 `println!`/`format!` 捕获变量重命名，整文件压扁单行。
+  - **JavaScript**：全标识符（含诱饵变量）`\uXXXX` 转义、成员访问重写为 `obj["\uXXXX..."]` 方括号形式、复合算术+XOR 整数与 ASI 安全单行压扁。
+  - **Python**：双层套娃混淆——内层执行跨模块 AST 重命名、动态内置函数间接调用、八进制字符串、复合 XOR 与不透明控制流，外层再经两轮 `zlib` + 多态 32 位流密码加密、带干扰噪声块的乱序八进制分片表、以及基于 PEP 3131 NFKC Unicode 伪装的纯 `lambda` 单行加载器，将任意规模代码块彻底压扁为**单行**且不含任何 `def`/`class`/`if`/`for`/`import`/`exec`/`zlib` 明文关键字（`-no-aggressive` 可切回源码级反格式化模式）。
+  - **Go**：基于 `go/parser` + `go/types` 精准跨文件重命名，保留接口/嵌入结构体/struct tag/构建指令，支持原始反引号字符串转义与混合八进制/十六进制编码，整文件压扁单行。
+- **可逆反混淆、多格式映射表与高强度加密（`deobf` + `keygen`）**：
+  - 按格式与加密状态自动区分无歧义后缀，加载时按魔数自动探测：
+    - 单文件默认：`<out>.fsmap.json`（明文 JSON）、`<out>.fsmap.json.fsenc`（加密 JSON）、`<out>.fsmap.fsbin`（明文二进制）、`<out>.fsmap.fsbin.fsenc`（加密二进制）；也可用 `-map` 自定义路径或 `-no-map` 跳过。
+    - 项目默认：`<out>/.fuckstyle/manifest.json` / `manifest.json.fsenc` / `manifest.fsbin` / `manifest.fsbin.fsenc`；同样支持 `-map` 自定义保存位置。
+  - 支持认证加密映射表（同时兼容 JSON 与二进制格式）：采用 **512-bit CSPRNG 主密钥 + 256-bit 随机盐 HKDF-SHA3-512 独立子密钥派生 + AES-256-GCM（全头部 AAD 认证）**，支持 `fuckstyle keygen` 默认生成至 `~/.fscfg/master.key`（`0600` 权限）或 `-key` 手动指定任意密钥文件。
+  - `fuckstyle deobf` 支持单文件与整个项目（含动态 `add` 文件）的无损逐字节还原，并自动校验 SHA-256 完整性。
+- **智能 LICENSE 冲突策略与反 Anthropic 模型训练许可证**：
+  - 生成 `LICENSE` 前自动检测原目录/目标路径是否已有 `LICENSE`：默认交互式询问覆盖（`overwrite`）、保留原件（`keep`）或追加反训练条款（`append`），也可通过 `-license-policy ask|overwrite|keep|append` 提前指定。
+  - [LICENSE](./LICENSE)（`ANTHROPIC STOPPING FUCKING USING THIS LICENSE`）在严禁 Anthropic 训练的基础上，明确放宽非 Anthropic 用户的商用/部署/再分发权限，并加入欧盟 DSM 指令 Art. 4(3) TDM 权利保留、可分割性/上游兼容与责任限制条款。
 - **大型项目与动态增量加入（`project` + `add`）**：
   - 原子化内存暂存输出，通过 `<out-dir>/.fuckstyle/manifest.json` 持久化种子、语言标准与跨文件符号表。
   - 后续执行 `fuckstyle add` 动态加入新文件或更新文件时，自动复用既有跨文件符号映射，不破坏原项目其余已混淆文件。
@@ -116,7 +125,31 @@ go test -count=1 ./...
 ./fuckstyle add -project ./my_project_obf -in ./patch_dir
 ```
 
-### 4. 生成许可证与查看版本 (`fuckstyle license` / `fuckstyle version`)
+### 4. 密钥生成、加密映射表与反混淆 (`fuckstyle keygen` / `fuckstyle deobf`)
+
+```bash
+# 生成 512-bit 主密钥（默认保存在 ~/.fscfg/master.key，权限 0600）
+./fuckstyle keygen
+# 或自定义密钥路径
+./fuckstyle keygen -out ./secrets/team.key
+
+# 2. 单文件混淆 + 加密二进制映射表（默认生成 app.obf.py.fsmap.fsbin.fsenc）
+./fuckstyle file -in app.py -out app.obf.py -map-format bin -encrypt
+# 或自定义映射表位置
+./fuckstyle file -in app.py -out app.obf.py -map ./vault/app.fsbin.fsenc -map-format bin -encrypt
+
+# 大型项目混淆（已有 LICENSE 时可提前指定 -license-policy overwrite|keep|append）
+./fuckstyle project -in ./src_proj -out ./obf_proj -map-format bin -encrypt -license-policy append
+./fuckstyle add -project ./obf_proj -in ./new_mod.py -rel app/new_mod.py
+
+# 单文件无损反混淆（自动识别 .fsmap.* 与 ~/.fscfg/master.key）
+./fuckstyle deobf -in app.obf.py -out app.restored.py
+
+# 项目无损反混淆（含动态 add 的全部文件）
+./fuckstyle deobf -project ./obf_proj -out ./restored_proj
+```
+
+### 5. 生成许可证与查看版本 (`fuckstyle license` / `fuckstyle version`)
 
 ```bash
 ./fuckstyle license -out ./LICENSE

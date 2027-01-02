@@ -44,6 +44,11 @@ func TestHelpExitsZero(t *testing.T) {
 		if out.Len() == 0 {
 			t.Fatalf("args %v: expected help text on stdout", args)
 		}
+		if len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
+			if !strings.Contains(out.String(), Version) {
+				t.Fatalf("args %v: expected version %q in help output, got %q", args, Version, out.String())
+			}
+		}
 		if errBuf.Len() != 0 {
 			t.Fatalf("args %v: expected empty stderr, got %q", args, errBuf.String())
 		}
@@ -378,5 +383,259 @@ func TestCLIProjectAndAddCommands(t *testing.T) {
 	errBuf.Reset()
 	if code := run([]string{"add", "-project", outDir, "-in", addExtra, "-rel", "../escape.py"}, &out, &errBuf); code == 0 {
 		t.Fatalf("expected non-zero exit for traversal -rel")
+	}
+}
+
+func TestCLIKeygenMapFormatsEncryptionAndDeobf(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	tmp := t.TempDir()
+
+	var out, errBuf bytes.Buffer
+	// 1. Keygen to default ~/.fscfg/master.key
+	if code := run([]string{"keygen"}, &out, &errBuf); code != 0 {
+		t.Fatalf("keygen failed (%d): %s", code, errBuf.String())
+	}
+	defKey := filepath.Join(tmpHome, ".fscfg", "master.key")
+	if _, err := os.Stat(defKey); err != nil {
+		t.Fatalf("expected default key at %s: %v", defKey, err)
+	}
+
+	// 2. Keygen to custom path
+	customKey := filepath.Join(tmp, "keys", "team.key")
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"keygen", "-out", customKey}, &out, &errBuf); code != 0 {
+		t.Fatalf("custom keygen failed (%d): %s", code, errBuf.String())
+	}
+
+	// 3. Single file: default auto .fsmap.json + deobf
+	srcPy := filepath.Join(tmp, "orig.py")
+	origContent := "# exact comment\ndef compute(x):\n    return x * 7\nprint(compute(6))\n"
+	if err := os.WriteFile(srcPy, []byte(origContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	obfPy := filepath.Join(tmp, "obf.py")
+	errBuf.Reset()
+	if code := run([]string{"file", "-in", srcPy, "-out", obfPy, "-seed", "cli-deobf"}, &out, &errBuf); code != 0 {
+		t.Fatalf("file obf failed (%d): %s", code, errBuf.String())
+	}
+	if _, err := os.Stat(obfPy + ".fsmap.json"); err != nil {
+		t.Fatalf("expected standalone default map %s.fsmap.json: %v", obfPy, err)
+	}
+	restoredPy := filepath.Join(tmp, "restored.py")
+	errBuf.Reset()
+	if code := run([]string{"deobf", "-in", obfPy, "-out", restoredPy}, &out, &errBuf); code != 0 {
+		t.Fatalf("file deobf failed (%d): %s", code, errBuf.String())
+	}
+	gotRestored, err := os.ReadFile(restoredPy)
+	if err != nil || string(gotRestored) != origContent {
+		t.Fatalf("single-file deobf mismatch: err=%v got=%q", err, string(gotRestored))
+	}
+
+	// 3b. Default encrypted binary & encrypted JSON suffixes (unambiguous .fsenc extension!)
+	obfEncBin := filepath.Join(tmp, "obf_enc_bin.py")
+	errBuf.Reset()
+	if code := run([]string{"file", "-in", srcPy, "-out", obfEncBin, "-map-format", "bin", "-encrypt", "-seed", "s-eb"}, &out, &errBuf); code != 0 {
+		t.Fatalf("file enc bin failed (%d): %s", code, errBuf.String())
+	}
+	if _, err := os.Stat(obfEncBin + ".fsmap.fsbin.fsenc"); err != nil {
+		t.Fatalf("expected unambiguous encrypted binary map %s.fsmap.fsbin.fsenc: %v", obfEncBin, err)
+	}
+	restoredEncBin := filepath.Join(tmp, "restored_enc_bin.py")
+	errBuf.Reset()
+	if code := run([]string{"deobf", "-in", obfEncBin, "-out", restoredEncBin}, &out, &errBuf); code != 0 {
+		t.Fatalf("auto-discover encrypted bin deobf failed (%d): %s", code, errBuf.String())
+	}
+	if got, _ := os.ReadFile(restoredEncBin); string(got) != origContent {
+		t.Fatalf("encrypted bin auto-discover deobf mismatch")
+	}
+
+	obfEncJSON := filepath.Join(tmp, "obf_enc_json.py")
+	errBuf.Reset()
+	if code := run([]string{"file", "-in", srcPy, "-out", obfEncJSON, "-map-format", "json", "-encrypt", "-seed", "s-ej"}, &out, &errBuf); code != 0 {
+		t.Fatalf("file enc json failed (%d): %s", code, errBuf.String())
+	}
+	if _, err := os.Stat(obfEncJSON + ".fsmap.json.fsenc"); err != nil {
+		t.Fatalf("expected unambiguous encrypted json map %s.fsmap.json.fsenc: %v", obfEncJSON, err)
+	}
+
+	// 4. Single file with encrypted binary map + custom -map & -key
+	obfC := filepath.Join(tmp, "obf.c")
+	srcC := filepath.Join(tmp, "orig.c")
+	cContent := "#include <stdio.h>\nint main(void){printf(\"hi\\n\");return 0;}\n"
+	_ = os.WriteFile(srcC, []byte(cContent), 0o644)
+	customCMap := filepath.Join(tmp, "maps", "c.fsbin")
+	errBuf.Reset()
+	if code := run([]string{"file", "-in", srcC, "-out", obfC, "-map", customCMap, "-map-format", "bin", "-encrypt", "-key", customKey, "-seed", "cli-c"}, &out, &errBuf); code != 0 {
+		t.Fatalf("encrypted bin file obf failed (%d): %s", code, errBuf.String())
+	}
+	restoredC := filepath.Join(tmp, "restored.c")
+	// Wrong key (default key) must fail
+	errBuf.Reset()
+	if code := run([]string{"deobf", "-in", obfC, "-out", restoredC, "-map", customCMap}, &out, &errBuf); code == 0 {
+		t.Fatalf("expected deobf failure with wrong key")
+	}
+	// Correct custom key succeeds
+	errBuf.Reset()
+	if code := run([]string{"deobf", "-in", obfC, "-out", restoredC, "-map", customCMap, "-key", customKey}, &out, &errBuf); code != 0 {
+		t.Fatalf("encrypted bin file deobf failed (%d): %s", code, errBuf.String())
+	}
+	gotC, err := os.ReadFile(restoredC)
+	if err != nil || string(gotC) != cContent {
+		t.Fatalf("encrypted C deobf mismatch: err=%v got=%q", err, string(gotC))
+	}
+
+	// 5. Project + add + deobf with encrypted binary map at custom location (using default ~/.fscfg/master.key)
+	projSrc := filepath.Join(tmp, "p_src")
+	projObf := filepath.Join(tmp, "p_obf")
+	projRestored := filepath.Join(tmp, "p_restored")
+	projMap := filepath.Join(tmp, "maps", "proj.enc.fsbin")
+	_ = os.MkdirAll(filepath.Join(projSrc, "pkg"), 0o755)
+	_ = os.WriteFile(filepath.Join(projSrc, "pkg", "__init__.py"), []byte(""), 0o644)
+	_ = os.WriteFile(filepath.Join(projSrc, "pkg", "mod.py"), []byte("def mul(a, b):\n    return a * b\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(projSrc, "main.py"), []byte("from pkg.mod import mul\nprint(mul(3, 9))\n"), 0o644)
+
+	errBuf.Reset()
+	if code := run([]string{"project", "-in", projSrc, "-out", projObf, "-map", projMap, "-map-format", "bin", "-encrypt", "-seed", "cli-proj-enc"}, &out, &errBuf); code != 0 {
+		t.Fatalf("encrypted project obf failed (%d): %s", code, errBuf.String())
+	}
+
+	addSrc := filepath.Join(tmp, "extra.py")
+	addBody := "from pkg.mod import mul\ndef sq(n):\n    return mul(n, n)\n"
+	_ = os.WriteFile(addSrc, []byte(addBody), 0o644)
+	errBuf.Reset()
+	if code := run([]string{"add", "-project", projObf, "-in", addSrc, "-rel", "pkg/extra.py", "-map", projMap}, &out, &errBuf); code != 0 {
+		t.Fatalf("encrypted project add failed (%d): %s", code, errBuf.String())
+	}
+
+	errBuf.Reset()
+	if code := run([]string{"deobf", "-project", projObf, "-out", projRestored, "-map", projMap}, &out, &errBuf); code != 0 {
+		t.Fatalf("encrypted project deobf failed (%d): %s", code, errBuf.String())
+	}
+	gotExtra, err := os.ReadFile(filepath.Join(projRestored, "pkg", "extra.py"))
+	if err != nil || string(gotExtra) != addBody {
+		t.Fatalf("restored added file mismatch: err=%v got=%q", err, string(gotExtra))
+	}
+	if cmdOut, err := exec.Command("python3", filepath.Join(projRestored, "main.py")).CombinedOutput(); err != nil || strings.TrimSpace(string(cmdOut)) != "27" {
+		t.Fatalf("restored project execution failed: err=%v out=%q", err, string(cmdOut))
+	}
+
+	// 6. Default project encrypted binary manifest suffix (.fuckstyle/manifest.fsbin.fsenc)
+	projObfDefEnc := filepath.Join(tmp, "p_obf_def_enc")
+	errBuf.Reset()
+	if code := run([]string{"project", "-in", projSrc, "-out", projObfDefEnc, "-map-format", "bin", "-encrypt", "-seed", "cli-pdef"}, &out, &errBuf); code != 0 {
+		t.Fatalf("project default encrypted bin failed (%d): %s", code, errBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(projObfDefEnc, ".fuckstyle", "manifest.fsbin.fsenc")); err != nil {
+		t.Fatalf("expected .fuckstyle/manifest.fsbin.fsenc: %v", err)
+	}
+}
+
+func TestCLILicenseConflictPolicyAndPrompt(t *testing.T) {
+	tmp := t.TempDir()
+	srcDir := filepath.Join(tmp, "src")
+	_ = os.MkdirAll(srcDir, 0o755)
+	origLic := "MIT License\n\nCopyright (c) Example Author\n"
+	_ = os.WriteFile(filepath.Join(srcDir, "LICENSE"), []byte(origLic), 0o644)
+	_ = os.WriteFile(filepath.Join(srcDir, "app.py"), []byte("print(1)\n"), 0o644)
+
+	var out, errBuf bytes.Buffer
+	// 1. Default -license-policy ask in non-interactive mode must fail cleanly rather than silently overwriting!
+	if code := run([]string{"project", "-in", srcDir, "-out", filepath.Join(tmp, "out_fail")}, &out, &errBuf); code == 0 {
+		t.Fatalf("expected non-zero exit when existing LICENSE found in non-interactive ask mode")
+	}
+
+	// 2. -license-policy keep preserves original LICENSE verbatim
+	outKeep := filepath.Join(tmp, "out_keep")
+	errBuf.Reset()
+	if code := run([]string{"project", "-in", srcDir, "-out", outKeep, "-license-policy", "keep"}, &out, &errBuf); code != 0 {
+		t.Fatalf("project keep failed (%d): %s", code, errBuf.String())
+	}
+	if got, _ := os.ReadFile(filepath.Join(outKeep, "LICENSE")); string(got) != origLic {
+		t.Fatalf("expected kept original LICENSE, got %q", string(got))
+	}
+
+	// 3. -license-policy append keeps original and appends anti-Anthropic LICENSE
+	outAppend := filepath.Join(tmp, "out_append")
+	errBuf.Reset()
+	if code := run([]string{"project", "-in", srcDir, "-out", outAppend, "-license-policy", "append"}, &out, &errBuf); code != 0 {
+		t.Fatalf("project append failed (%d): %s", code, errBuf.String())
+	}
+	gotApp, _ := os.ReadFile(filepath.Join(outAppend, "LICENSE"))
+	if !strings.Contains(string(gotApp), "MIT License") || !strings.Contains(string(gotApp), license.Title) {
+		t.Fatalf("expected appended LICENSE with both MIT and anti-Anthropic terms, got:\n%s", string(gotApp))
+	}
+
+	// 4. -license-policy overwrite replaces with canonical anti-Anthropic LICENSE
+	outOver := filepath.Join(tmp, "out_over")
+	errBuf.Reset()
+	if code := run([]string{"project", "-in", srcDir, "-out", outOver, "-license-policy", "overwrite"}, &out, &errBuf); code != 0 {
+		t.Fatalf("project overwrite failed (%d): %s", code, errBuf.String())
+	}
+	if got, _ := os.ReadFile(filepath.Join(outOver, "LICENSE")); string(got) != license.Text {
+		t.Fatalf("expected overwritten canonical LICENSE")
+	}
+
+	// 5. Interactive prompt with 'a' (append) via runWithInput
+	outPrompt := filepath.Join(tmp, "out_prompt")
+	errBuf.Reset()
+	if code := runWithInput([]string{"project", "-in", srcDir, "-out", outPrompt}, strings.NewReader("a\n"), &out, &errBuf); code != 0 {
+		t.Fatalf("interactive prompt append failed (%d): %s", code, errBuf.String())
+	}
+	gotPrompt, _ := os.ReadFile(filepath.Join(outPrompt, "LICENSE"))
+	if !strings.Contains(string(gotPrompt), "MIT License") || !strings.Contains(string(gotPrompt), license.Title) {
+		t.Fatalf("interactive prompt append produced unexpected LICENSE:\n%s", string(gotPrompt))
+	}
+
+	// 6. Alternate license filename detection: license.txt (append & overwrite + lossless deobf restore!)
+	altSrc := filepath.Join(tmp, "src_alt_lic")
+	_ = os.MkdirAll(altSrc, 0o755)
+	altLicContent := "Apache License 2.0\n"
+	_ = os.WriteFile(filepath.Join(altSrc, "license.txt"), []byte(altLicContent), 0o644)
+	_ = os.WriteFile(filepath.Join(altSrc, "main.py"), []byte("print('ok')\n"), 0o644)
+
+	// Must detect license.txt and refuse silent overwrite in non-interactive ask mode
+	errBuf.Reset()
+	if code := run([]string{"project", "-in", altSrc, "-out", filepath.Join(tmp, "alt_ask_fail")}, &out, &errBuf); code == 0 {
+		t.Fatalf("expected non-zero exit when license.txt exists in non-interactive ask mode")
+	}
+
+	// Append updates license.txt directly without creating a duplicate LICENSE file
+	altAppendOut := filepath.Join(tmp, "alt_append")
+	errBuf.Reset()
+	if code := run([]string{"project", "-in", altSrc, "-out", altAppendOut, "-license-policy", "append"}, &out, &errBuf); code != 0 {
+		t.Fatalf("alt license.txt append failed (%d): %s", code, errBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(altAppendOut, "LICENSE")); !os.IsNotExist(err) {
+		t.Fatalf("append on license.txt should not create duplicate LICENSE file")
+	}
+	gotAltApp, _ := os.ReadFile(filepath.Join(altAppendOut, "license.txt"))
+	if !strings.Contains(string(gotAltApp), "Apache License 2.0") || !strings.Contains(string(gotAltApp), license.Title) {
+		t.Fatalf("expected appended license.txt, got:\n%s", string(gotAltApp))
+	}
+
+	// Overwrite replaces license.txt with canonical LICENSE, and deobf restores original license.txt cleanly!
+	altOverOut := filepath.Join(tmp, "alt_over")
+	altRestored := filepath.Join(tmp, "alt_restored")
+	errBuf.Reset()
+	if code := run([]string{"project", "-in", altSrc, "-out", altOverOut, "-license-policy", "overwrite"}, &out, &errBuf); code != 0 {
+		t.Fatalf("alt license.txt overwrite failed (%d): %s", code, errBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(altOverOut, "license.txt")); !os.IsNotExist(err) {
+		t.Fatalf("overwrite should remove old license.txt when replacing with canonical LICENSE")
+	}
+	if got, _ := os.ReadFile(filepath.Join(altOverOut, "LICENSE")); string(got) != license.Text {
+		t.Fatalf("expected canonical LICENSE after overwrite")
+	}
+	errBuf.Reset()
+	if code := run([]string{"deobf", "-project", altOverOut, "-out", altRestored}, &out, &errBuf); code != 0 {
+		t.Fatalf("deobf after alt license overwrite failed (%d): %s", code, errBuf.String())
+	}
+	if got, _ := os.ReadFile(filepath.Join(altRestored, "license.txt")); string(got) != altLicContent {
+		t.Fatalf("deobf did not restore original license.txt, got %q", string(got))
+	}
+	if _, err := os.Stat(filepath.Join(altRestored, "LICENSE")); !os.IsNotExist(err) {
+		t.Fatalf("deobf leaked generated LICENSE alongside restored license.txt")
 	}
 }

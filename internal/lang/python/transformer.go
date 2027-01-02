@@ -72,7 +72,44 @@ func (t *Transformer) Transform(src []byte, opts obf.TransformOptions, ctx *obf.
 		relPath: obf.NormalizeRelPath(opts.RelPath),
 	}
 	out := em.emitModule(mod)
+	if opts.Aggressive && opts.EncodeLiterals {
+		packed, err := em.wrapNuclear(mod.Shebang, out)
+		if err != nil {
+			return nil, err
+		}
+		return []byte(packed), nil
+	}
 	return []byte(out), nil
+}
+
+func (e *emitter) wrapNuclear(shebang, innerModule string) (string, error) {
+	// Strip outer shebang & license line from innerModule so they appear cleanly once on lines 1-2.
+	body := innerModule
+	if shebang != "" && strings.HasPrefix(body, shebang+"\n") {
+		body = strings.TrimPrefix(body, shebang+"\n")
+	}
+	licLine := license.HeaderForLanguage("python")
+	if e.opts.IncludeLicense && strings.HasPrefix(body, licLine+"\n") {
+		body = strings.TrimPrefix(body, licLine+"\n")
+	}
+
+	packedLine, err := packPythonNuclear(body, e.seed, e.relPath, e.ctx)
+	if err != nil {
+		return "", err
+	}
+
+	var out strings.Builder
+	if shebang != "" {
+		out.WriteString(shebang)
+		out.WriteByte('\n')
+	}
+	if e.opts.IncludeLicense {
+		out.WriteString(licLine)
+		out.WriteByte('\n')
+	}
+	out.WriteString(packedLine)
+	out.WriteByte('\n')
+	return out.String(), nil
 }
 
 func firstNonEmpty(vals ...string) string {

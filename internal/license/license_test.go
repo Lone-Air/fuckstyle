@@ -112,3 +112,31 @@ func TestWriteFile(t *testing.T) {
 		t.Fatalf("written LICENSE mismatch")
 	}
 }
+
+func TestIsLicenseFileName(t *testing.T) {
+	positives := []string{
+		"LICENSE", "license", "License",
+		"LICENSE.txt", "license.txt", "LICENSE.md", "license.MD", "LICENSE.rst",
+		"LICENCE", "licence.txt", "LICENCE.md",
+		"COPYING", "COPYING.txt", "COPYING.LESSER", "copying-lgpl",
+		"UNLICENSE", "unlicense.txt",
+		"LICENSE-MIT", "LICENSE-APACHE", "LICENSE_2.0.txt",
+	}
+	for _, p := range positives {
+		if !IsLicenseFileName(p) {
+			t.Errorf("IsLicenseFileName(%q) = false, want true", p)
+		}
+	}
+
+	negatives := []string{
+		"", "README.md", "NOTICE", "NOTICE.txt",
+		"license.py", "license.go", "license.js", "license.c", "license_test.go", "license.json",
+		"docs/LICENSE", "sub/license.txt", "internal/license/license.go",
+		"my_license.txt", "LICENSE.fsmap", "LICENSE.key",
+	}
+	for _, n := range negatives {
+		if IsLicenseFileName(n) {
+			t.Errorf("IsLicenseFileName(%q) = true, want false", n)
+		}
+	}
+}

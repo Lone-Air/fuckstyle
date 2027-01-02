@@ -47,6 +47,18 @@ var cMacroableKeywordsC23 = makeWordSet(
 	"alignas", "alignof", "static_assert", "thread_local",
 )
 
+var cMacroableStdlib = makeWordSet(
+	"main", "NULL", "EOF", "FILE", "stdin", "stdout", "stderr",
+	"size_t", "ssize_t", "ptrdiff_t", "intptr_t", "uintptr_t",
+	"int8_t", "int16_t", "int32_t", "int64_t",
+	"uint8_t", "uint16_t", "uint32_t", "uint64_t",
+	"printf", "fprintf", "sprintf", "snprintf", "puts", "putchar",
+	"malloc", "calloc", "realloc", "free",
+	"memcpy", "memmove", "memset", "memcmp",
+	"strlen", "strcmp", "strncmp", "strcpy", "strncpy", "strcat",
+	"exit", "abort", "atoi", "atol", "strtol", "strtoul", "strtod",
+)
+
 var cMacroablePuncts = makeWordSet(
 	"{", "}", ";", "==", "!=", "<=", ">=", "&&", "||", "->",
 	"+=", "-=", "*=", "/=", "%=", "<<", ">>", "++", "--",
@@ -54,7 +66,7 @@ var cMacroablePuncts = makeWordSet(
 
 func isMacroableCToken(tok token, std string) bool {
 	if tok.kind == tokIdent {
-		if cMacroableKeywordsBase[tok.raw] {
+		if cMacroableKeywordsBase[tok.raw] || cMacroableStdlib[tok.raw] {
 			return true
 		}
 		if !isC89Std(std) && cMacroableKeywordsC99[tok.raw] {
@@ -148,35 +160,26 @@ func applyAggressiveCMacros(
 	type macroPair struct {
 		raw string
 		m1  string
-		m2  string
 	}
 	pairs := make([]macroPair, 0, len(usedList))
 	aliasOf := make(map[string]string, len(usedList))
 	for _, rawTok := range usedList {
-		m1 := obf.NextIdent(ctx, "c:kw1:"+relPath, rawTok, false)
-		m2 := obf.NextIdent(ctx, "c:kw2:"+relPath, rawTok, false)
-		pairs = append(pairs, macroPair{raw: rawTok, m1: m1, m2: m2})
-		aliasOf[rawTok] = m2
+		m1 := obf.NextIdent(ctx, "c:kw:"+relPath, rawTok, false)
+		pairs = append(pairs, macroPair{raw: rawTok, m1: m1})
+		aliasOf[rawTok] = m1
 	}
 
 	type defEntry struct {
 		sortKey uint64
 		dir     token
 	}
-	defs := make([]defEntry, 0, len(pairs)*2)
+	defs := make([]defEntry, 0, len(pairs))
 	for _, p := range pairs {
-		h1 := sha256.Sum256([]byte(seed + ":cdef1:" + relPath + ":" + p.raw))
-		h2 := sha256.Sum256([]byte(seed + ":cdef2:" + relPath + ":" + p.raw))
-		defs = append(defs,
-			defEntry{
-				sortKey: binary.BigEndian.Uint64(h1[:8]),
-				dir:     token{kind: tokDirective, raw: "#define " + p.m1 + " " + p.raw, ppKind: "define"},
-			},
-			defEntry{
-				sortKey: binary.BigEndian.Uint64(h2[:8]),
-				dir:     token{kind: tokDirective, raw: "#define " + p.m2 + " " + p.m1, ppKind: "define"},
-			},
-		)
+		h1 := sha256.Sum256([]byte(seed + ":cdef:" + relPath + ":" + p.raw))
+		defs = append(defs, defEntry{
+			sortKey: binary.BigEndian.Uint64(h1[:8]),
+			dir:     token{kind: tokDirective, raw: "#define " + p.m1 + " " + p.raw, ppKind: "define"},
+		})
 	}
 	slices.SortFunc(defs, func(a, b defEntry) int {
 		if a.sortKey < b.sortKey {
@@ -205,10 +208,7 @@ func applyAggressiveCMacros(
 	}
 	if isHdr {
 		for _, p := range pairs {
-			out = append(out,
-				token{kind: tokDirective, raw: "#undef " + p.m2, ppKind: "undef"},
-				token{kind: tokDirective, raw: "#undef " + p.m1, ppKind: "undef"},
-			)
+			out = append(out, token{kind: tokDirective, raw: "#undef " + p.m1, ppKind: "undef"})
 		}
 	}
 	out = append(out, emitted[undefIdx:]...)

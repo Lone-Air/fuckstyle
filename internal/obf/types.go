@@ -387,9 +387,39 @@ type Transformer interface {
 	Transform(src []byte, opts TransformOptions, ctx *SymbolContext) ([]byte, error)
 }
 
-// Manifest persists project metadata and symbol tables in <out-dir>/.fuckstyle/manifest.json.
+// LicensePolicy determines how fuckstyle handles an existing LICENSE file.
+type LicensePolicy string
+
+const (
+	LicensePolicyAsk       LicensePolicy = "ask"
+	LicensePolicyOverwrite LicensePolicy = "overwrite"
+	LicensePolicyKeep      LicensePolicy = "keep"
+	LicensePolicyAppend    LicensePolicy = "append"
+)
+
+// ParseLicensePolicy validates a CLI -license-policy value.
+func ParseLicensePolicy(raw string) (LicensePolicy, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "ask", "prompt":
+		return LicensePolicyAsk, nil
+	case "overwrite", "replace", "yes", "y":
+		return LicensePolicyOverwrite, nil
+	case "keep", "skip", "no", "n":
+		return LicensePolicyKeep, nil
+	case "append", "merge", "a":
+		return LicensePolicyAppend, nil
+	default:
+		return "", fmt.Errorf("invalid license policy %q (supported: ask, overwrite, keep, append)", raw)
+	}
+}
+
+// LicensePromptFunc is invoked when LicensePolicyAsk encounters an existing LICENSE file.
+type LicensePromptFunc func(existingPath string) (LicensePolicy, error)
+
+// Manifest persists project or single-file metadata, symbol tables, and lossless recovery snapshots.
 type Manifest struct {
 	Version         int                          `json:"version"`          // 1
+	Mode            string                       `json:"mode,omitempty"`   // "project" or "file"
 	ProjectSeed     string                       `json:"project_seed"`
 	LicenseEnforced bool                         `json:"license_enforced"` // true unless -no-license-file
 	ProjectFiles    map[string]Language          `json:"project_files"`
@@ -401,11 +431,12 @@ type Manifest struct {
 	Files           map[string]FileRecord        `json:"files"` // key: normalized relative path
 }
 
-// FileRecord tracks a single processed file within a project manifest.
+// FileRecord tracks a single processed file within a mapping/manifest file.
 type FileRecord struct {
-	RelPath    string   `json:"rel_path"`
-	Language   Language `json:"language"`
-	SourceHash string   `json:"source_hash"` // SHA-256 of original source
-	OutputHash string   `json:"output_hash"` // SHA-256 of obfuscated output
-	AddedAt    string   `json:"added_at"`    // RFC3339 timestamp
+	RelPath      string   `json:"rel_path"`
+	Language     Language `json:"language"`
+	SourceHash   string   `json:"source_hash"`             // SHA-256 of original source
+	OutputHash   string   `json:"output_hash"`             // SHA-256 of obfuscated output
+	AddedAt      string   `json:"added_at"`                // RFC3339 timestamp
+	OriginalZlib []byte   `json:"original_zlib,omitempty"` // zlib-compressed original source for lossless deobfuscation
 }

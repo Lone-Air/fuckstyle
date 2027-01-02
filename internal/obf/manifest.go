@@ -12,14 +12,165 @@ import (
 )
 
 const (
-	ManifestDir     = ".fuckstyle"
-	ManifestFile    = "manifest.json"
-	ManifestVersion = 1
+	ManifestDir        = ".fuckstyle"
+	ManifestFile       = "manifest.json"
+	ManifestEncJSON    = "manifest.json.fsenc"
+	ManifestBinFile    = "manifest.fsbin"
+	ManifestEncBinFile = "manifest.fsbin.fsenc"
+	ManifestVersion    = 1
 )
 
-// ManifestPath returns the path to .fuckstyle/manifest.json inside outDir.
+// ManifestPath returns the default plaintext JSON manifest path inside outDir.
 func ManifestPath(outDir string) string {
 	return filepath.Join(outDir, ManifestDir, ManifestFile)
+}
+
+// DefaultProjectMapPath returns the unambiguous default mapping path for a project
+// given format (json/bin) and encryption state:
+//   - json (plain):     <out>/.fuckstyle/manifest.json
+//   - json (encrypted): <out>/.fuckstyle/manifest.json.fsenc
+//   - bin  (plain):     <out>/.fuckstyle/manifest.fsbin
+//   - bin  (encrypted): <out>/.fuckstyle/manifest.fsbin.fsenc
+func DefaultProjectMapPath(outDir string, format MapFormat, encrypted bool) string {
+	name := ManifestFile
+	switch {
+	case format == MapFormatBin && encrypted:
+		name = ManifestEncBinFile
+	case format == MapFormatBin:
+		name = ManifestBinFile
+	case encrypted:
+		name = ManifestEncJSON
+	default:
+		name = ManifestFile
+	}
+	return filepath.Join(outDir, ManifestDir, name)
+}
+
+// DefaultFileMapPath returns the unambiguous default standalone mapping path for an obfuscated file:
+//   - json (plain):     <out>.fsmap.json
+//   - json (encrypted): <out>.fsmap.json.fsenc
+//   - bin  (plain):     <out>.fsmap.fsbin
+//   - bin  (encrypted): <out>.fsmap.fsbin.fsenc
+func DefaultFileMapPath(obfFilePath string, format MapFormat, encrypted bool) string {
+	switch {
+	case format == MapFormatBin && encrypted:
+		return obfFilePath + ".fsmap.fsbin.fsenc"
+	case format == MapFormatBin:
+		return obfFilePath + ".fsmap.fsbin"
+	case encrypted:
+		return obfFilePath + ".fsmap.json.fsenc"
+	default:
+		return obfFilePath + ".fsmap.json"
+	}
+}
+
+// ResolveFileMapPath returns explicitPath if non-empty, otherwise auto-discovers
+// the standalone mapping file alongside obfFilePath across all supported suffixes.
+func ResolveFileMapPath(obfFilePath, explicitPath string) (string, error) {
+	if explicitPath != "" {
+		return explicitPath, nil
+	}
+	candidates := []string{
+		obfFilePath + ".fsmap.json",
+		obfFilePath + ".fsmap.fsbin",
+		obfFilePath + ".fsmap.json.fsenc",
+		obfFilePath + ".fsmap.fsbin.fsenc",
+		obfFilePath + ".fsmap",
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("mapping file not found for %s (pass -map <path>)", obfFilePath)
+}
+
+// ResolveProjectMapPath returns explicitPath if non-empty, otherwise auto-discovers
+// any default manifest inside <projectDir>/.fuckstyle/.
+func ResolveProjectMapPath(projectDir, explicitPath string) (string, error) {
+	if explicitPath != "" {
+		return explicitPath, nil
+	}
+	candidates := []string{
+		filepath.Join(projectDir, ManifestDir, ManifestFile),
+		filepath.Join(projectDir, ManifestDir, ManifestBinFile),
+		filepath.Join(projectDir, ManifestDir, ManifestEncJSON),
+		filepath.Join(projectDir, ManifestDir, ManifestEncBinFile),
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("manifest not found in %s/.fuckstyle (pass -map <path> if stored elsewhere)", projectDir)
+}
+
+// MapWriteOptions controls serialization format and optional authenticated encryption when saving a map file.
+type MapWriteOptions struct {
+	Format  MapFormat
+	Encrypt bool
+	KeyPath string
+}
+
+// SaveManifestFile atomically serializes (and optionally encrypts) m to targetPath.
+func SaveManifestFile(targetPath string, m *Manifest, opts MapWriteOptions) error {
+	if m == nil {
+		return fmt.Errorf("cannot save nil manifest")
+	}
+	format := opts.Format
+	if format == "" || format == MapFormatAuto {
+		format = MapFormatJSON
+	}
+	raw, err := EncodeManifest(m, format)
+	if err != nil {
+		return err
+	}
+	mode := os.FileMode(0o644)
+	if opts.Encrypt || opts.KeyPath != "" {
+		masterKey, err := LoadKeyFile(opts.KeyPath)
+		if err != nil {
+			return fmt.Errorf("load encryption key: %w", err)
+		}
+		raw, err = EncryptMapEnvelope(raw, format, masterKey)
+		if err != nil {
+			return fmt.Errorf("encrypt manifest: %w", err)
+		}
+		mode = 0o600
+	}
+	return writeFileAtomic(targetPath, raw, mode)
+}
+
+// LoadManifestFile reads, optionally decrypts, and auto-detects JSON or Binary format from targetPath.
+func LoadManifestFile(targetPath, keyPath string) (m *Manifest, format MapFormat, encrypted bool, err error) {
+	raw, err := os.ReadFile(targetPath)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("read manifest %s: %w", targetPath, err)
+	}
+	if IsEncryptedEnvelope(raw) {
+		encrypted = true
+		masterKey, kErr := LoadKeyFile(keyPath)
+		if kErr != nil {
+			return nil, "", true, fmt.Errorf("manifest %s is encrypted: %w", targetPath, kErr)
+		}
+		plain, innerFmt, dErr := DecryptMapEnvelope(raw, masterKey)
+		if dErr != nil {
+			return nil, "", true, fmt.Errorf("manifest %s: %w", targetPath, dErr)
+		}
+		m, decodedFmt, err := DecodeManifest(plain)
+		if err != nil {
+			return nil, "", true, fmt.Errorf("manifest %s: %w", targetPath, err)
+		}
+		if innerFmt != "" {
+			decodedFmt = innerFmt
+		}
+		return m, decodedFmt, true, nil
+	}
+
+	m, format, err = DecodeManifest(raw)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("parse manifest %s: %w", targetPath, err)
+	}
+	return m, format, false, nil
 }
 
 // NewManifest creates an initialized Manifest with Version = 1.
